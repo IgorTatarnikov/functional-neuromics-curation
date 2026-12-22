@@ -258,14 +258,30 @@ def test_window_follows_the_selected_roi(folder):
         assert np.allclose(o.v.scene.camera.center[1:], want[1:], atol=0.8)
         # the outline surrounds the cell in the slice where the cell is
         z = c.s.to_source(t, "exvivo")[0] * EX_VOX
-        assert np.allclose(o.outline_at(i, z[0]).mean(0), z[1:], atol=0.8)
+        p, depth = o.outlines_at(z[0])
+        mine = o.ids == i
+        assert np.allclose(p[mine].mean(0), z[1:], atol=0.8)
+        assert np.allclose(depth[mine], t[0], atol=0.01)
+        # every ROI is drawn, not only those around the selected one
+        assert o.shown == {7, 8, 9}
+        # closed outlines: each segment ends where another begins
+        v = o.rois.data
+        ends = {tuple(q) for q in np.round(v.sum(1), 3)}
+        assert ends == {tuple(q) for q in np.round(v[:, 0], 3)}
+        white = (np.asarray(o.rois.edge_color) == 1).all(1)
+        assert white.sum() == mine.sum()
     c.select(8)
     c.tag_candidate(int(c.near[0]))
     at = o.cell.data[0]
     v = o.v.layers["dapi"].data[0]
     k = np.rint(np.divide(at, EX_VOX)).astype(int)
     assert np.asarray(v[tuple(k)]) > 1000  # the marker is on a nucleus
-    assert o.outline_at(8, 1e4) is None
+    # leaving the session's depth and coming back
+    z = o.v.dims.point[0]
+    o.v.dims.set_point(0, 0)
+    assert not o.shown and not o.rois.visible
+    o.v.dims.set_point(0, z)
+    assert o.shown == {7, 8, 9} and o.rois.visible
     c.stack.setCurrentIndex(c.stack.findData("invivo"))
     assert c.original is not o and c.original.source == "invivo"
     c.keys["v"]()

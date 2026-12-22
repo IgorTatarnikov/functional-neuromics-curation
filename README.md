@@ -149,9 +149,12 @@ Every change is saved at once and reloaded next time. There is no save button.
 
 `V` opens the original stack in a second window: every slice and channel at
 full resolution, not resampled, so it can be rotated or mirrored compared with
-the tiles. It follows the ROI you select. The ROI outlines are drawn where they
-fall in the slice shown (selected ROI in white), within the depth range of the
-session; a green circle marks the tagged cell. "Original:" in the panel chooses
+the tiles. It follows the ROI you select. The outlines of all ROIs are drawn where
+they fall in the slice shown: bright within 6 um of the functional plane, faint
+further away, where the cells under them are not those of the ROI. The selected
+ROI is white and a green circle marks the tagged cell. As the plane is usually
+tilted in the ex-vivo stack, each slice shows a different strip of bright ROIs.
+"Original:" in the panel chooses
 between the stacks. This window is for looking: tag in the main one.
 
 ## Results

@@ -2,7 +2,8 @@
 channel, full resolution, in its own orientation.
 
 The ROI outlines are carried into the stack. In each slice they are drawn
-where the ROI's depth line crosses it, up to the depth range of the session.
+where the ROI's depth line crosses it: bright where the slice is close to the
+functional plane, faint further away, up to the depth range of the session.
 """
 
 import napari
@@ -12,7 +13,8 @@ from skimage.measure import find_contours
 from .tiff import OmeTiff
 
 COLOURS = ("magenta", "gray", "cyan", "yellow", "blue", "red")
-NEIGHBOUR_UM = 120.0
+NEAR_UM = 6.0
+YELLOW, FAINT = (1, 1, 0, 1), (1, 1, 0, 0.25)
 
 
 def outlines(labels):
@@ -33,7 +35,7 @@ class OriginalWindow:
         """files: Session.original_files(source). closed: called when the
         user closes the window."""
         self.s, self.source, self.closed = session, source, closed
-        self.sel, self.near = None, []
+        self.sel: int | None = None
         self.v = napari.Viewer(title=f"{session.title}: original {source}")
         first = files[0][0]
         # world um = raw index * raw_um, so points in raw indices fit
@@ -60,7 +62,14 @@ class OriginalWindow:
             )
         self.v.dims.axis_labels = ("z", "row", "col")
         self._lines()
-        self.shapes = self.v.add_shapes(None, ndim=2, name="ROIs")
+        # line segments: all ROIs can be redrawn at once in every slice, which
+        # is too slow with a polygon each
+        self.rois = self.v.add_vectors(
+            np.zeros((1, 2, 2)),
+            name="ROIs",
+            edge_width=0.8,
+            vector_style="line",
+        )
         self.cell = self.v.add_points(
             np.zeros((0, 3)),
             name="tagged cell",
@@ -89,37 +98,42 @@ class OriginalWindow:
 
     def _lines(self):
         """Every outline point at the top and bottom of the session depth."""
-        self.lines, self.middle = {}, {}
-        ends = self.s.depths[0], self.s.depths[-1]
+        self.ids, points, self.next = [], [], []
         for i, p in outlines(self.s.labels).items():
-            self.lines[i] = [
-                self._um(np.c_[np.full(len(p), d), p]) for d in ends
-            ]
-            self.middle[i] = self._um([0, *p.mean(0)])[0]
+            start = sum(map(len, points))
+            points.append(p)
+            self.ids.append(np.full(len(p), i))
+            self.next.append(start + np.roll(np.arange(len(p)), -1))
+        self.ids, self.next = (
+            np.concatenate(self.ids),
+            np.concatenate(self.next),
+        )
+        self.count = np.maximum(np.bincount(self.ids), 1)
+        p = np.concatenate(points)
+        d = self.s.depths[[0, -1]]
+        self.ends = [self._um(np.c_[np.full(len(p), k), p]) for k in d]
 
-    def outline_at(self, i, z_um):
-        """ROI i in the slice at z_um, or None beyond the session's depth."""
-        a, b = self.lines[i]
+    def outlines_at(self, z_um):
+        """(row, col) of every outline point in the slice at z_um, and its
+        depth from the functional plane."""
+        a, b = self.ends
         f = (z_um - a[:, 0]) / (b[:, 0] - a[:, 0])
-        if not 0 <= f.mean() <= 1:
-            return None
-        return (a + f[:, None] * (b - a))[:, 1:]
+        d = self.s.depths
+        return (a + f[:, None] * (b - a))[:, 1:], d[0] + f * (d[-1] - d[0])
 
     def _draw(self, *_):
-        z = self.v.dims.point[0]
-        shown = {i: self.outline_at(i, z) for i in self.near}
-        shown = {i: p for i, p in shown.items() if p is not None}
-        self.shapes.data = []
-        if shown:
-            white = ["white" if i == self.sel else "yellow" for i in shown]
-            self.shapes.add(
-                list(shown.values()),
-                shape_type="polygon",
-                edge_color=white,
-                face_color="transparent",
-                edge_width=0.6,
-            )
-        self.shapes.selected_data = set()
+        p, depth = self.outlines_at(self.v.dims.point[0])
+        depth = (np.bincount(self.ids, depth) / self.count)[self.ids]
+        on = (depth >= self.s.depths[0]) & (depth <= self.s.depths[-1])
+        colour = np.where(np.abs(depth)[:, None] <= NEAR_UM, YELLOW, FAINT)
+        colour[self.ids == self.sel] = 1
+        self.rois.visible = bool(on.any())
+        if on.any():
+            # start and direction of each segment
+            v = np.stack([p, p[self.next] - p], 1)[on]
+            self.rois.data = v
+            self.rois.edge_color = colour[on]
+        self.shown = set(self.ids[on].tolist())
 
     def go_to(self, roi, centre, cell=None):
         """Show ROI number roi. centre: (row, col) in the plane. cell: its
@@ -129,11 +143,6 @@ class OriginalWindow:
         at = self._um([0, *centre] if cell is None else cell)[0]
         self.cell.data = at[None] if cell is not None else np.zeros((0, 3))
         self.cell.selected_data = set()
-        self.near = [
-            i
-            for i, m in self.middle.items()
-            if np.linalg.norm(m - self.middle[roi]) < NEIGHBOUR_UM
-        ]
         if moved or cell is not None:
             self.v.dims.set_point(0, at[0])
             self.v.scene.camera.center = tuple(at)

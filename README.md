@@ -75,7 +75,15 @@ fc.session_from_run(
     marker="GCaMP",
     # optional, only to look at: other channels and the in-vivo stack
     originals={"AF546": "af546.ome.tif"},
-    invivo={"green": "invivo.ome.tif"},
+    invivo={"green": "invivo.ome.tif", "red": "invivo_red.ome.tif"},
+    # optional: which tiles to make, after the in-vivo mean image
+    tiles=[
+        ("GCaMP", "GCaMP"),
+        ("DAPI + GCaMP", ("DAPI", "GCaMP", "DAPI")),  # red, green, blue
+        ("DAPI", "DAPI"),
+        ("red in vivo", "red"),
+    ],
+    hidden=["red in vivo"],  # off when the window opens
 )
 ```
 
@@ -91,19 +99,20 @@ fc.session_from_run(
   `image` and `slice_index`.
 - `nuclei` and `marker` are optional. With them the tool proposes cells: nuclei
   with marker around them.
-- `tiles` sets which channels are shown, in which order, and overlays.
-  Channels of `invivo` can be tiles too.
-- `hidden=["title", ...]` lists tiles that are off when the window opens.
+- `tiles` is a list of (title, channel) or (title, (red, green, blue)). A
+  channel comes from the ex-vivo stack or from `invivo`. Without it, every
+  ex-vivo channel is a tile.
+- `hidden` lists the titles of tiles that start unticked in the window.
 - If the run used a binned stack, pass the full one and `bin=`.
 
 Look at the result before curating: see "Check the orientation" below.
 
 ## Curate
 
-The first tile is the in-vivo mean image. The others are ex-vivo channels, as
-a max projection over a few um around the functional plane. All tiles move
-together. Tick or untick any of them in the "channels" list; the others make use
-of the space.
+The tile "in vivo" is the mean image the ROIs come from. The others are
+channels of the stacks, as a max projection over a few um around the functional
+plane. All tiles move together. Tick or untick any of them in the "channels"
+list at the top right, and the rest fill the space.
 
 | Colour | Meaning |
 |---|---|
@@ -125,7 +134,7 @@ For each ROI:
 4. Click the cell, or press the number of a proposed one. A click always tags
    the **selected** ROI, however far away; shift+click selects another ROI.
 5. If the session has a second label, such as a red one seen both in vivo and ex
-   vivo, compare that too: does the cell have it on both sides?
+   vivo, tick its tiles and compare: does the cell have it on both sides?
 6. If unsure, press `V` to see the original stack at this ROI (next section).
 7. If there is no match, press `X` (no matching cell) or `O` (cannot tell).
 
@@ -148,14 +157,26 @@ Every change is saved at once and reloaded next time. There is no save button.
 ### Look at the original data
 
 `V` opens the original stack in a second window: every slice and channel at
-full resolution, not resampled, so it can be rotated or mirrored compared with
-the tiles. It follows the ROI you select. The outlines of all ROIs are drawn where
-they fall in the slice shown: bright within 6 um of the functional plane, faint
-further away, where the cells under them are not those of the ROI. The selected
-ROI is white and a green circle marks the tagged cell. As the plane is usually
-tilted in the ex-vivo stack, each slice shows a different strip of bright ROIs.
-"Original:" in the panel chooses
-between the stacks. This window is for looking: tag in the main one.
+full resolution. It is not resampled, so it can be rotated or mirrored compared
+with the tiles. "Original:" in the panel chooses between the stacks. The window
+follows the ROI you select, and is only for looking: tag in the main one. It
+needs the original OME-TIFFs; without them the button is greyed out.
+
+In each slice, the ROIs are outlined where they fall in it:
+
+- white: the selected ROI; a green circle marks its tagged cell
+- bright yellow: the slice is within 6 um of the functional plane
+- faint yellow: further away, so the cells there are not those of the ROI
+- not drawn: beyond the depth range of the session (24 um by default)
+
+The plane is usually tilted in the ex-vivo stack, so a slice shows only a strip
+of the ROIs, which moves across as you scroll.
+
+### Draw an ROI
+
+Choose a tile under "Draw on", press `D`, and draw around the cell in that tile
+with the mouse button down. Drawn ROIs are listed below the button: click one to
+go to it, or delete it. They are kept apart from the tags.
 
 ## Results
 

@@ -1,9 +1,10 @@
 """Build a session: ex-vivo channels flattened onto the functional plane."""
 
 import json
+import os
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -12,29 +13,87 @@ from scipy import ndimage as ndi
 
 from .candidates import find_candidates
 from .session import VERSION
+from .tiff import OmeTiff
 
 MAP_FIRST, MAP_STEP = -4, 4
 
 
 @dataclass
+class Original:
+    """An OME-TIFF to look at next to the flattened tiles. It is not copied:
+    the session keeps its path. raw index = origin + step * index in the
+    file. voxel_um: of the file (z, row, col); default, from its metadata."""
+
+    path: str | Path
+    channel: int = 0
+    origin: tuple = (0, 0, 0)
+    step: tuple = (1, 1, 1)
+    voxel_um: tuple | None = None
+
+
+@dataclass
 class Source:
-    """A raw file. to_raw maps plane coordinates (depth um, row, col) to its
-    (z, row, col) indices. file is recorded for provenance only."""
+    """A raw stack. to_raw maps plane coordinates (depth um, row, col) to its
+    (z, row, col) indices. file is recorded for provenance only.
+    originals: {name: Original or path}, more of its channels to look at;
+    channels that are given as files are added by themselves."""
 
     to_raw: Callable
     file: str = ""
+    originals: dict = field(default_factory=dict)
 
 
 @dataclass
 class Channel:
-    """One ex-vivo image, (z, row, col); anything that supports slicing.
-    raw index = origin + step * index in data (for a crop or resampled
-    copy)."""
+    """One ex-vivo image: a (z, row, col) array, anything that supports
+    slicing, or an OME-TIFF as a path or an Original. raw index = origin +
+    step * index in data (for a crop or resampled copy)."""
 
     source: str
     data: Any
     origin: tuple = (0, 0, 0)
     step: tuple = (1, 1, 1)
+    original: Original | None = field(default=None, init=False)
+
+    def __post_init__(self):
+        if isinstance(self.data, str | Path):
+            self.data = Original(self.data, 0, self.origin, self.step)
+        if isinstance(self.data, Original):
+            self.original = o = self.data
+            self.origin, self.step = o.origin, o.step
+            self.data = OmeTiff(o.path, o.channel)
+
+
+def _originals(out, name, source, channels):
+    """What session.json says about the original files of one source."""
+    files = {k: c.original for k, c in channels.items() if c.source == name}
+    files = {k: o for k, o in files.items() if o is not None}
+    seen = {(Path(o.path).resolve(), o.channel) for o in files.values()}
+    for k, o in source.originals.items():
+        o = o if isinstance(o, Original) else Original(o)
+        if (Path(o.path).resolve(), o.channel) not in seen:
+            files[k] = o
+    listed = []
+    for k, o in files.items():
+        voxel = o.voxel_um or OmeTiff(o.path, o.channel).voxel_um
+        if voxel is None:
+            raise ValueError(f"{o.path} has no voxel size: give voxel_um")
+        path = Path(o.path).resolve()
+        try:  # relative, so that both folders can be moved together
+            path = Path(os.path.relpath(path, out.resolve()))
+        except ValueError:  # another drive on Windows
+            pass
+        listed.append(
+            dict(
+                name=k,
+                path=path.as_posix(),
+                channel=o.channel,
+                origin=[float(v) for v in o.origin],
+                step=[float(v) for v in o.step],
+                voxel_um=[float(v) for v in voxel],
+            )
+        )
+    return listed
 
 
 def _nodes(depth, n):
@@ -149,6 +208,11 @@ def build_session(
     ):
         raise ValueError("nuclei and marker must come from the same source")
 
+    originals = {
+        k: files
+        for k, s in sources.items()
+        if (files := _originals(out, k, s, channels))
+    }
     nodes = _nodes(depth, labels.shape)
     maps = {
         name: np.moveaxis(
@@ -189,6 +253,7 @@ def build_session(
         upsample=int(upsample),
         tiles=show,
         sources={k: s.file for k, s in sources.items()},
+        originals=originals,
         marker=marker,
         candidate_source=channels[marker or next(iter(channels))].source,
         map_first_px=MAP_FIRST,

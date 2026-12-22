@@ -17,6 +17,7 @@ tiles show a max projection over depth +- half-thickness.
     , / .          depth up / down one plane
     T              cycle projection thickness
     H              hide / show the masks
+    V              open / close the original stack at the selected ROI
     D              draw a new ROI freehand on the channel under "Draw on"
     Esc            cancel drawing
 
@@ -45,6 +46,7 @@ from qtpy.QtWidgets import (
 )
 from scipy import ndimage as ndi
 
+from .originals import OriginalWindow
 from .store import Drawn, Tags, polygon_area
 
 SNAP_UM, RADIUS_UM = 4.0, 20.0
@@ -59,9 +61,10 @@ LAYERS_PER_TILE = 4
 
 
 class Curator:
-    def __init__(self, session, out=None):
+    def __init__(self, session, out=None, originals=None):
         """out: folder for tags.csv and drawn_rois.json (default: the
-        session's)."""
+        session's). originals: folder with the original OME-TIFFs (default:
+        where the session says)."""
         self.s = s = session
         out = Path(out or s.folder)
         self.tags = Tags(out / "tags.csv")
@@ -75,6 +78,12 @@ class Curator:
         self.depth, self.half = 0.0, self.halves[3]
         self.sel, self.near = self.ids[0], []
         self.drawing, self.stroke = False, []
+        self.stacks = {
+            k: files
+            for k in s.originals
+            if (files := s.original_files(k, originals))
+        }
+        self.original: OriginalWindow | None = None
         used = [t.get("image") for t in s.tiles]
         used += [k for t in s.tiles for k in t.get("rgb", [])]
         self.images = sorted({k for k in used if k})
@@ -171,6 +180,7 @@ class Curator:
         self._refresh_masks()
         self._refresh_points()
         self._refresh_text()
+        self._refresh_original()
 
     def _refresh_masks(self):
         c = {None: (0, 0, 0, 0), 0: (0, 0, 0, 0)}
@@ -305,6 +315,41 @@ class Curator:
     def unsure(self):
         self.tags.toggle_sure(self.sel)
         self.refresh()
+
+    # ---- original stack ----
+    def _refresh_original(self):
+        if self.original is not None:
+            t = self.tags.get(self.sel, {})
+            cell = None
+            if t.get("status") == "matched":
+                keys = ("depth_um", "plane_row", "plane_col")
+                cell = [float(t[k]) for k in keys]
+            self.original.go_to(self.sel, self.centre[self.sel], cell)
+
+    def close_original(self):
+        w, self.original = self.original, None
+        if w is not None:
+            w.close()
+
+    def _original_closed(self):
+        self.original = None
+
+    def toggle_original(self):
+        if self.original is not None:
+            return self.close_original()
+        if not self.stacks:
+            self.v.status = "no original files found: see --originals"
+            return
+        k = self.stack.currentData()
+        self.original = OriginalWindow(
+            self.s, k, self.stacks[k], self._original_closed
+        )
+        self._refresh_original()
+
+    def _stack_chosen(self):
+        if self.original is not None:
+            self.close_original()
+            self.toggle_original()
 
     # ---- drawn ROIs ----
     def refresh_drawn(self):
@@ -507,6 +552,19 @@ class Curator:
         t.itemSelectionChanged.connect(self._table_clicked)
         box.addWidget(t, 3)
 
+        self.stack = QComboBox()
+        for k in self.stacks:
+            self.stack.addItem(f"Original: {k}", k)
+        k = self.stack.findData(self.s.candidate_source)
+        self.stack.setCurrentIndex(max(k, 0))
+        self.stack.currentIndexChanged.connect(lambda _: self._stack_chosen())
+        box.addWidget(self.stack)
+        b = button("Open / close original stack (V)", self.toggle_original)
+        if not self.stacks:
+            self.stack.addItem("Original files not found")
+            self.stack.setEnabled(False)
+            b.setEnabled(False)
+
         self.channel = QComboBox()
         self.channel.addItems([f"Draw on: {t['name']}" for t in self.s.tiles])
         self.channel.setCurrentIndex(self._default_channel())
@@ -550,6 +608,7 @@ class Curator:
                 (self.halves.index(self.half) + 1) % len(self.halves)
             ),
             "h": self.hide,
+            "v": self.toggle_original,
             "d": self.draw,
             "Escape": lambda: self.draw(False),
         }
@@ -560,6 +619,10 @@ class Curator:
         for target in (self.v, *self.v.layers):
             for key, f in keys.items():
                 target.bind_key(key, lambda _, f=f: f(), overwrite=True)
+        # no stray second window keeping the program running
+        self.v.window._qt_window.destroyed.connect(
+            lambda *_: self.close_original()
+        )
         self.v.mouse_drag_callbacks.append(self._mouse)
 
     def _mouse(self, viewer, event):

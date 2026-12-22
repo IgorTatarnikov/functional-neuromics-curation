@@ -18,7 +18,8 @@ ROI outlines on top, and you click the matching cell.
 - *functional plane*: the in-vivo plane that was imaged over time and that the
   ROIs come from.
 - *session*: a folder with everything the window needs. It is made once from
-  the run, the images and the ROIs, and works without them afterwards.
+  the run, the images and the ROIs. It works on its own; with the original
+  image files next to it, you can also look at those.
 
 ## Install
 
@@ -40,7 +41,11 @@ uv run python examples/synthetic.py
 
 ## Curate a session someone gave you
 
-A session folder holds `session.json` and `data.npz`. Nothing else is needed.
+A session folder holds `session.json` and `data.npz`, which is all you need to
+curate. To look at the original stacks too, you need their OME-TIFFs: keep the
+folders placed as you got them, or say where the files are with
+`--originals path/to/folder`. Some of the channels are enough.
+
 From this repository:
 
 ```bash
@@ -56,7 +61,6 @@ uvx --from path/to/fn_curation-....whl fn-curation path/to/session
 ## Make a session
 
 ```python
-import tifffile  # or any other reader; not installed with fn-curation
 import fn_curation as fc
 
 plane = fc.labels_from_suite2p("suite2p/plane0")
@@ -64,20 +68,25 @@ plane = fc.labels_from_suite2p("suite2p/plane0")
 fc.session_from_run(
     "path/to/run",
     "path/to/session",  # a new folder
-    # the ex-vivo stack the run was made on: one (z, row, col) array each
-    {
-        "GCaMP": tifffile.imread("gcamp.tif"),
-        "DAPI": tifffile.imread("dapi.tif"),
-    },
+    # the ex-vivo stack the run was made on
+    {"GCaMP": "gcamp.ome.tif", "DAPI": "dapi.ome.tif"},
     plane.labels,
     accepted=plane.accepted,  # curate only the ROIs suite2p calls cells
     image=plane.image,
     slice_index=14,  # the functional plane's slice in the in-vivo stack
     nuclei="DAPI",
     marker="GCaMP",
+    # optional, only to look at: other channels and the in-vivo stack
+    originals={"AF546": "af546.ome.tif"},
+    invivo={"green": "invivo.ome.tif"},
 )
 ```
 
+- Images are OME-TIFFs, or (z, row, col) arrays read any other way; arrays
+  cannot be reopened as originals later. For one channel of a multichannel
+  file, use `fc.Original("all.ome.tif", channel=1)`.
+- The original files are not copied: the session remembers where they are,
+  relative to itself. Files with a pyramid open fastest.
 - `labels_from_suite2p` numbers the ROIs from 1: label = suite2p ROI + 1. It
   reads pickle files, so only use it on folders you trust.
 - Without suite2p, `labels` is any integer image, 0 = background.
@@ -115,7 +124,8 @@ For each ROI:
    chance overlaps, so confirm in a thin one.
 4. Click the cell, or press the number of a proposed one. A click always tags
    the **selected** ROI, however far away; shift+click selects another ROI.
-5. If there is no match, press `X` (no matching cell) or `O` (cannot tell).
+5. If unsure, press `V` to see the original stack at this ROI (next section).
+6. If there is no match, press `X` (no matching cell) or `O` (cannot tell).
 
 | Key | Action |
 |---|---|
@@ -127,10 +137,20 @@ For each ROI:
 | `U`, `C` | toggle sure / unsure, clear the decision |
 | `,` `.` | projection up / down |
 | `T` | projection thickness |
+| `V` | open / close the original stack |
 | `H` | hide / show the masks |
 | `D`, `Esc` | draw a new ROI freehand on the "Draw on" channel, cancel |
 
 Every change is saved at once and reloaded next time. There is no save button.
+
+### Look at the original data
+
+`V` opens the original stack in a second window: every slice and channel at
+full resolution, not resampled, so it can be rotated or mirrored compared with
+the tiles. It follows the ROI you select. The ROI outlines are drawn where they
+fall in the slice shown (selected ROI in white), within the depth range of the
+session; a green circle marks the tagged cell. "Original:" in the panel chooses
+between the stacks. This window is for looking: tag in the main one.
 
 ## Results
 
@@ -173,6 +193,8 @@ Not detectable, so check them yourself:
   columns swapped relative to the stack. Undo other flips and rotations first.
 - **Slice**: `slice_index` counts slices as acquired. Use `tilt=` if the plane
   is not parallel to the stack.
+- **Original files**: `originals` and `invivo` must be the same stacks, on the
+  same grid, as the ones registered.
 - **File**: another stack or crop of the same shape is accepted. Coordinates
   refer to the array you pass in, so add the origin of any crop.
 - **Accuracy**: refine the pose first if it is off by more than a few um.
@@ -207,9 +229,11 @@ fc.build_session(
     1.35,  # um per pixel of the plane image
     {"first": fc.Source(first), "second": fc.Source(second)},
     {
-        "GCaMP": fc.Channel("first", gcamp),
+        "GCaMP": fc.Channel("first", "gcamp.ome.tif"),
         # a crop: its first voxel is (0, 500, 800) in the full file
-        "HCR": fc.Channel("second", hcr, origin=(0, 500, 800)),
+        "HCR": fc.Channel(
+            "second", fc.Original("hcr.ome.tif", origin=(0, 500, 800))
+        ),
     },
     accepted=plane.accepted,
 )

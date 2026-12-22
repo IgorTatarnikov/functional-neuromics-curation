@@ -17,6 +17,10 @@ def main(argv=None):
     p.add_argument(
         "--out", help="folder for the tags and drawn ROIs (default: session)"
     )
+    p.add_argument(
+        "--originals",
+        help="folder with the original OME-TIFFs, if they were moved",
+    )
     a = p.parse_args(argv)
 
     import napari
@@ -24,7 +28,7 @@ def main(argv=None):
     from .session import Session
     from .window import Curator
 
-    Curator(Session.find(a.folder), a.out)
+    Curator(Session.find(a.folder), a.out, a.originals)
     napari.run()
 
 

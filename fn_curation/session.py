@@ -37,6 +37,7 @@ class Session:
         self.step = float(self.depths[1] - self.depths[0])
         self.labels = a["accepted"] if "accepted" in a else a["labels"]
         self.marker = self.meta["marker"]
+        self.originals = self.meta.get("originals", {})
         self.candidate_source = self.meta["candidate_source"]
 
     @classmethod
@@ -48,6 +49,18 @@ class Session:
         raise FileNotFoundError(
             f"no session.json in {folder} or {folder / 'curation'}"
         )
+
+    def original_files(self, source, folder=None):
+        """(entry, path) of the source's original files that exist: where the
+        session says, or by name in folder."""
+        found = []
+        for e in self.originals.get(source, []):
+            p = self.folder / e["path"]
+            if folder is not None:
+                p = Path(folder) / Path(e["path"]).name
+            if p.exists():
+                found.append((e, p))
+        return found
 
     def image(self, name):
         return self.arrays[f"image_{name}"]

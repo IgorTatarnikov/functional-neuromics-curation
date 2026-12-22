@@ -117,13 +117,19 @@ def session_from_run(
     affine=None,
     bin=1,
     ex_file="",
+    originals=None,
+    invivo=None,
     **kwargs,
 ):
     """Session for one functional plane of a registration run.
 
-    channels: {name: array (z, row, col)}, the ex-vivo stack the run was made
-    on, or its unbinned version with bin=. plane: name of a time-course plane
-    given to register(timecourse=...); or give image and slice_index.
+    channels: {name: array (z, row, col) or OME-TIFF path}, the ex-vivo stack
+    the run was made on, or its unbinned version with bin=. originals: the
+    same for more channels of that stack, OME-TIFFs only, to look at.
+    invivo: {name: OME-TIFF path}, the in-vivo stack as acquired, to look at.
+    An Original instead of a path chooses a channel inside the file.
+    plane: name of a time-course plane given to register(timecourse=...); or
+    give image and slice_index.
     labels: ROI image on the same pixels as the plane image.
     Other keywords go to build_session (accepted, nuclei, marker, tiles...).
     """
@@ -149,7 +155,14 @@ def session_from_run(
     _, vy, vx = pose.iv_voxel_um
     if not np.isclose(vy, vx, rtol=1e-3):
         raise ValueError(f"in-vivo pixels must be square, got {vy} x {vx} um")
-    for name, a in channels.items():
+    ex = {k: Channel("exvivo", a) for k, a in channels.items()}
+    for name, c in ex.items():
+        a = c.data
+        if any(c.origin) or tuple(c.step) != (1, 1, 1):
+            raise ValueError(
+                f"channel {name!r}: crops need build_session, a run maps "
+                "into the whole stack"
+            )
         got = (a.shape[0], a.shape[1] // bin, a.shape[2] // bin)
         if got != tuple(pose.ex_shape):
             raise ValueError(
@@ -159,12 +172,24 @@ def session_from_run(
     to_raw = plane_to_exvivo(
         pose, slice_index, tilt=tilt, transpose=transpose, bin=bin
     )
+    sources = {"exvivo": Source(to_raw, str(ex_file), dict(originals or {}))}
+    if invivo:
+
+        def to_stack(points):
+            p = np.asarray(points, float)
+            row, col = (p[:, 2], p[:, 1]) if transpose else p[:, 1:].T
+            down = -1 if pose.flipped else 1
+            s = slice_index + tilt[0] * row + tilt[1] * col
+            return np.c_[s + down * p[:, 0] / pose.iv_voxel_um[0], row, col]
+
+        sources["invivo"] = Source(to_stack, "", dict(invivo))
+        kwargs.setdefault("reference_source", "invivo")
     return build_session(
         out,
         image,
         labels,
         vy,
-        {"exvivo": Source(to_raw, str(ex_file))},
-        {k: Channel("exvivo", a) for k, a in channels.items()},
+        sources,
+        ex,
         **kwargs,
     )

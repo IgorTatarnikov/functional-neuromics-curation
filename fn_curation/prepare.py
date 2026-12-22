@@ -1,0 +1,210 @@
+"""Build a session: ex-vivo channels flattened onto the functional plane."""
+
+import json
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from scipy import ndimage as ndi
+
+from .candidates import find_candidates
+from .session import VERSION
+
+MAP_FIRST, MAP_STEP = -4, 4
+
+
+@dataclass
+class Source:
+    """A raw file. to_raw maps plane coordinates (depth um, row, col) to its
+    (z, row, col) indices. file is recorded for provenance only."""
+
+    to_raw: Callable
+    file: str = ""
+
+
+@dataclass
+class Channel:
+    """One ex-vivo image, (z, row, col); anything that supports slicing.
+    raw index = origin + step * index in data (for a crop or resampled
+    copy)."""
+
+    source: str
+    data: Any
+    origin: tuple = (0, 0, 0)
+    step: tuple = (1, 1, 1)
+
+
+def _nodes(depth, n):
+    a = [np.arange(MAP_FIRST, k + 2 * MAP_STEP, MAP_STEP) for k in n]
+    g = np.stack(np.meshgrid(depth, *a, indexing="ij"), -1)
+    return g.astype(float)
+
+
+def flatten(channel, raw_map, shape, upsample):
+    """channel sampled on every depth plane, upsample x finer than the
+    reference image. Linear; 0 outside the data."""
+    q = (raw_map - np.reshape(channel.origin, (3, 1, 1, 1))) / np.reshape(
+        channel.step, (3, 1, 1, 1)
+    )
+    size = np.array(channel.data.shape)
+    lo = np.clip(np.floor(q.min((1, 2, 3))).astype(int) - 1, 0, size)
+    hi = np.clip(np.ceil(q.max((1, 2, 3))).astype(int) + 2, 0, size)
+    if np.any(hi <= lo):
+        raise ValueError(
+            f"the functional plane lies outside channel data {tuple(size)}: "
+            "wrong pose, crop origin or binning?"
+        )
+    block = np.asarray(channel.data[tuple(map(slice, lo, hi))])
+    q = q - lo.reshape(3, 1, 1, 1)
+    ny, nx = (s * upsample for s in shape)
+    # fine pixel i covers the reference image without shifting it
+    fine = [(np.arange(k) - (upsample - 1) / 2) / upsample for k in (ny, nx)]
+    at = np.stack(np.meshgrid(*fine, indexing="ij")).reshape(2, -1)
+    at = (at - MAP_FIRST) / MAP_STEP
+    whole = np.issubdtype(block.dtype, np.integer)
+
+    def one(i):
+        p = np.stack([ndi.map_coordinates(m[i], at, order=1) for m in q])
+        v = ndi.map_coordinates(block, p, order=1, output=np.float32)
+        return (np.rint(v) if whole else v).astype(block.dtype).reshape(ny, nx)
+
+    with ThreadPoolExecutor(8) as pool:
+        return np.stack(list(pool.map(one, range(q.shape[1]))))
+
+
+def local_contrast(image):
+    """Log image, normalised to its surroundings, for display."""
+    v = np.log(np.maximum(image, max(np.percentile(image, 0.1), 1e-3)))
+    v = v - ndi.gaussian_filter(v, 15)
+    return (v / np.sqrt(ndi.gaussian_filter(v**2, 30) + 1e-9)).astype(
+        np.float32
+    )
+
+
+def build_session(
+    out,
+    reference,
+    labels,
+    px_um,
+    sources,
+    channels,
+    *,
+    accepted=None,
+    tiles=None,
+    nuclei=None,
+    marker=None,
+    reference_source=None,
+    depth_um=None,
+    upsample=3,
+    title="fn-curation",
+    overwrite=False,
+):
+    """Write session.json + data.npz to out.
+
+    reference: 2D mean image of the functional plane. labels: integer ROI
+    image on the same pixels, 0 = background. accepted: the same with only
+    the ROIs to curate (default: all). px_um: reference pixel size.
+    sources: {name: Source}. channels: {name: Channel}.
+    tiles: [(title, channel name)] or [(title, (red, green, blue))] in display
+    order (default: every channel); the reference is always first.
+    nuclei, marker: channel names used to propose candidate cells; without
+    them cells are tagged by clicking only.
+    reference_source: source holding the in-vivo stack, for the coordinates
+    of ROIs drawn on the reference."""
+    out = Path(out)
+    if (out / "session.json").exists() and not overwrite:
+        raise FileExistsError(f"{out} has a session; pass overwrite=True")
+    for name in ("tags.csv", "drawn_rois.json"):
+        if (out / name).exists():
+            raise FileExistsError(
+                f"{out / name} belongs to the session already there: its "
+                "coordinates would be wrong under another pose. Build into "
+                "a new folder, or move it away"
+            )
+    reference, labels = np.asarray(reference), np.asarray(labels)
+    if reference.ndim != 2 or labels.shape != reference.shape:
+        raise ValueError(
+            f"reference {reference.shape} and labels {labels.shape} must be "
+            "2D and share the same pixels"
+        )
+    for a in (labels, accepted):
+        if a is not None and not np.issubdtype(a.dtype, np.integer):
+            raise ValueError("labels must be integers, 0 = background")
+    if accepted is not None and accepted.shape != labels.shape:
+        raise ValueError("accepted must have the same shape as labels")
+    if not (labels if accepted is None else accepted).any():
+        raise ValueError("no ROIs to curate: the label image is empty")
+    if (nuclei is None) != (marker is None):
+        raise ValueError("give both nuclei and marker, or neither")
+    depth = np.arange(-24, 25, 2.0) if depth_um is None else depth_um
+    depth = np.asarray(depth, float)
+    if len(depth) < 2 or not np.allclose(np.diff(depth), depth[1] - depth[0]):
+        raise ValueError("depth_um must be evenly spaced")
+    if (
+        nuclei is not None
+        and channels[nuclei].source != channels[marker].source
+    ):
+        raise ValueError("nuclei and marker must come from the same source")
+
+    nodes = _nodes(depth, labels.shape)
+    maps = {
+        name: np.moveaxis(
+            s.to_raw(nodes.reshape(-1, 3)).reshape(nodes.shape), -1, 0
+        )
+        for name, s in sources.items()
+    }
+    data = {f"map_{k}": v for k, v in maps.items()}
+    for name, c in channels.items():
+        data[f"image_{name}"] = flatten(
+            c, maps[c.source], labels.shape, upsample
+        )
+    if nuclei is not None:
+        at, score, positive = find_candidates(
+            data[f"image_{nuclei}"],
+            data[f"image_{marker}"],
+            px_um / upsample,
+            depth[1] - depth[0],
+        )
+        row_col = (at[:, 1:] - (upsample - 1) / 2) / upsample
+        data["cand"] = np.c_[depth[at[:, 0]], row_col]
+    else:
+        data["cand"] = np.zeros((0, 3))
+        score, positive = np.zeros(0), np.zeros(0, bool)
+
+    def tile(name, image):
+        rgb = isinstance(image, tuple | list)
+        first = channels[next(k for k in image if k) if rgb else image]
+        key = "rgb" if rgb else "image"
+        return {"name": name, key: image, "source": first.source}
+
+    show = [{"name": "in vivo", "image": None, "source": reference_source}]
+    show += [tile(a, b) for a, b in tiles or [(k, k) for k in channels]]
+    meta = dict(
+        version=VERSION,
+        title=title,
+        px_um=float(px_um),
+        upsample=int(upsample),
+        tiles=show,
+        sources={k: s.file for k, s in sources.items()},
+        marker=marker,
+        candidate_source=channels[marker or next(iter(channels))].source,
+        map_first_px=MAP_FIRST,
+        map_step_px=MAP_STEP,
+    )
+    if accepted is not None:
+        data["accepted"] = accepted
+    out.mkdir(parents=True, exist_ok=True)
+    np.savez(
+        out / "data.npz",
+        depth_um=depth,
+        reference=local_contrast(reference),
+        labels=labels,
+        cand_score=score,
+        cand_positive=positive,
+        **data,
+    )
+    (out / "session.json").write_text(json.dumps(meta, indent=1))
+    return out

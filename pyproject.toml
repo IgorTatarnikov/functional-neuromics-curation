@@ -1,0 +1,53 @@
+[project]
+name = "fn-curation"
+authors = [{name = "Igor Tatarnikov"}]
+description = "Match in-vivo two-photon ROIs to ex-vivo cells by eye, after registration"
+readme = "README.md"
+requires-python = ">=3.12"
+dynamic = ["version"]
+dependencies = [
+    "napari[pyqt6]>=0.9",
+    "numpy>=2",
+    "qtpy",
+    "scipy",
+]
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+]
+
+[project.scripts]
+fn-curation = "fn_curation.cli:main"
+
+[dependency-groups]
+dev = ["mypy", "pre-commit", "pytest", "ruff"]
+
+[build-system]
+requires = ["setuptools>=77", "setuptools-scm[toml]>=8"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["fn_curation*"]
+
+[tool.setuptools_scm]
+fallback_version = "0.1.0.dev0"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 79
+fix = true
+lint.select = ["E", "F", "I"]
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.mypy]
+ignore_missing_imports = true
+
+[tool.codespell]
+skip = ".git,uv.lock"

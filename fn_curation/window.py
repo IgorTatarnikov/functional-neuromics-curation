@@ -17,7 +17,7 @@ tiles show a max projection over depth +- half-thickness.
     , / .          depth up / down one plane
     T              cycle projection thickness
     H              hide / show the masks
-    R              hidden channels (e.g. a red label): overlay, alone, off
+    R              show / hide the extra tiles (e.g. a red label)
     V              open / close the original stack at the selected ROI
     D              draw a new ROI freehand on the channel under "Draw on"
     Esc            cancel drawing
@@ -58,6 +58,7 @@ COLOUR = {
     "no_cell": "red",
     "cannot_tell": "orange",
 }
+LAYERS_PER_TILE = 4
 
 
 def even_out(image, k):
@@ -92,6 +93,8 @@ class Curator:
         self.depth, self.half = 0.0, self.halves[3]
         self.sel, self.near = self.ids[0], []
         self.drawing, self.stroke = False, []
+        self.extra = [bool(t.get("extra")) for t in s.tiles]
+        self.extra_on, self.masks_on = False, True
         self.stacks = {
             k: files
             for k in s.originals
@@ -100,10 +103,6 @@ class Curator:
         self.original: OriginalWindow | None = None
         used = [t.get("image") for t in s.tiles]
         used += [k for t in s.tiles for k in t.get("rgb", [])]
-        self.extras = [t.get("hidden") for t in s.tiles]
-        used += self.extras
-        # napari's grid wants the same number of layers in every tile
-        self.per_tile = 5 if any(self.extras) else 4
         self.images = sorted({k for k in used if k})
         self.v = napari.Viewer(title=s.title)
         self._add_layers()
@@ -120,7 +119,6 @@ class Curator:
         coarse = dict(scale=(self.um,) * 2)
         n = tuple(int(k) for k in self.shape * self.up)
         self.im, self.masks, self.shapes, self.pts = [], [], [], []
-        self.hidden, self.extra_mode = [], 0
         for t in self.s.tiles:
             name = t["name"]
             if "rgb" in t:
@@ -135,18 +133,6 @@ class Curator:
             else:
                 x = self.v.add_image(np.zeros(n, np.uint16), name=name, **fine)
             x.name_overlay.visible = True
-            if any(self.extras):
-                extra = t.get("hidden")
-                self.hidden.append(
-                    self.v.add_image(
-                        np.zeros(n if extra else (1, 1), np.uint16),
-                        name=f"{extra or 'no hidden channel'} | {name}",
-                        colormap="red",
-                        blending="additive",
-                        visible=False,
-                        **fine,
-                    )
-                )
             m = self.v.add_labels(
                 self.s.labels.astype(np.int32),
                 name=f"masks | {name}",
@@ -171,11 +157,22 @@ class Curator:
             self.masks.append(m)
             self.shapes.append(shapes)
             self.pts.append(p)
-        rows = 1 if len(self.s.tiles) < 4 else 2
-        self.columns = -(-len(self.s.tiles) // rows)
+        self._arrange()
+
+    def _arrange(self):
+        """Lay out the tiles. Extra tiles come last: while they are off they
+        take no space."""
+        n = len(self.extra) if self.extra_on else self.extra.count(False)
+        rows = 1 if n < 4 else 2
+        self.columns = -(-n // rows)
         g = self.v.canvas.grid
-        g.shape, g.stride = (rows, self.columns), self.per_tile
+        g.shape, g.stride = (rows, self.columns), LAYERS_PER_TILE
         g.enabled = True
+        for k, extra in enumerate(self.extra):
+            on = self.extra_on or not extra
+            for x in (self.im[k], self.shapes[k], self.pts[k]):
+                x.visible = on
+            self.masks[k].visible = on and self.masks_on
 
     def window(self):
         near = np.abs(self.s.depths - self.depth) <= self.half + 0.01
@@ -199,19 +196,15 @@ class Curator:
                         v = np.clip((shown[k] - lo) / (hi - lo), 0, 1)
                         rgb[..., c] = v * 255
                 x.data = rgb
+            elif t.get("extra"):
+                if self.extra_on:
+                    a = even_out(shown[t["image"]], self.up)
+                    lo, hi = np.percentile(a[::7, ::7], (2, 99.8)).tolist()
+                    x.data = a
+                    x.contrast_limits = (lo, max(hi, lo + 1e-3))
             elif t["image"]:
                 x.data = shown[t["image"]]
                 x.contrast_limits = limits[t["image"]]
-        even = {}
-        for k, x in zip(self.extras, self.hidden):
-            if k and self.extra_mode:
-                if k not in even:
-                    even[k] = even_out(shown[k], self.up)
-                x.data = even[k]
-                # over an image: bright parts only
-                q = (50 if self.extra_mode == 1 else 2, 99.8)
-                lo, hi = np.percentile(even[k][::7, ::7], q).tolist()
-                x.contrast_limits = (lo, max(hi, lo + 1e-3))
         a, b = self.s.depths[w[0]], self.s.depths[w[-1]]
         self.info_depth.setText(
             f"depth {self.depth:+.0f} um, projection {a:+.0f} to {b:+.0f} um"
@@ -537,19 +530,19 @@ class Curator:
         self._moved()
 
     def hide(self):
-        for m in self.masks:
-            m.visible = not m.visible
+        self.masks_on = not self.masks_on
+        self._arrange()
 
-    def toggle_hidden(self):
-        """Off -> over the tile's image -> alone -> off."""
-        self.extra_mode = mode = (self.extra_mode + 1) % 3
-        for k, x, image in zip(self.extras, self.hidden, self.im):
-            if k:
-                x.visible = mode > 0
-                x.colormap = "gray" if mode == 2 else "red"
-                x.name_overlay.visible = mode == 2
-                image.visible = mode < 2
-        self.project()
+    def toggle_extra(self):
+        if any(self.extra):
+            self.extra_on = not self.extra_on
+            self._arrange()
+            self.project()
+
+    def _channel_chosen(self):
+        self.draw(False)
+        if self.extra[self.channel.currentIndex()] and not self.extra_on:
+            self.toggle_extra()
 
     # ---- widgets, keys, mouse ----
     def _add_panel(self):
@@ -589,12 +582,10 @@ class Curator:
         button("Sure / unsure (U)", self.unsure)
         button("Clear (C)", self.clear)
         button("Next to do (G)", self.next_to_do)
-        if self.hidden:
-            names = ", ".join(dict.fromkeys(k for k in self.extras if k))
-            b = button(
-                "Extra channels: overlay / alone / off (R)", self.toggle_hidden
-            )
-            b.setToolTip(names)
+        names = [t["name"] for t in self.s.tiles if t.get("extra")]
+        if names:
+            b = button("Show / hide extra tiles (R)", self.toggle_extra)
+            b.setToolTip(", ".join(names))
 
         t = self.table = QTableWidget(len(self.ids), 3)
         t.setHorizontalHeaderLabels(["ROI", "status", "confidence"])
@@ -626,7 +617,9 @@ class Curator:
         self.channel = QComboBox()
         self.channel.addItems([f"Draw on: {t['name']}" for t in self.s.tiles])
         self.channel.setCurrentIndex(self._default_channel())
-        self.channel.currentIndexChanged.connect(lambda _: self.draw(False))
+        self.channel.currentIndexChanged.connect(
+            lambda _: self._channel_chosen()
+        )
         box.addWidget(self.channel)
         self.draw_button = button("Draw new ROI (D)", self.draw)
         self.list = QListWidget()
@@ -647,7 +640,7 @@ class Curator:
     def _follow_layer(self, event):
         """Selecting a layer also chooses the channel to draw on."""
         if event.value in self.v.layers and not self.drawing:
-            k = self.v.layers.index(event.value) // self.per_tile
+            k = self.v.layers.index(event.value) // LAYERS_PER_TILE
             if k < len(self.s.tiles):
                 self.channel.setCurrentIndex(k)
 
@@ -666,7 +659,7 @@ class Curator:
                 (self.halves.index(self.half) + 1) % len(self.halves)
             ),
             "h": self.hide,
-            "r": self.toggle_hidden,
+            "r": self.toggle_extra,
             "v": self.toggle_original,
             "d": self.draw,
             "Escape": lambda: self.draw(False),

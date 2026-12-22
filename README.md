@@ -92,6 +92,11 @@ fc.session_from_run(
 - `nuclei` and `marker` are optional. With them the tool proposes cells: nuclei
   with marker around them.
 - `tiles` sets which channels are shown, in which order, and overlays.
+- `hidden={"in vivo": "red in vivo", "GCaMP": "red ex vivo"}` puts a second
+  channel in a tile, off until the curator presses `R`. The names are tile
+  titles and channels; for the "in vivo" tile it is one of `invivo`.
+  Uneven brightness is removed from these for display, so compare patterns, not
+  absolute intensities.
 - If the run used a binned stack, pass the full one and `bin=`.
 
 Look at the result before curating: see "Check the orientation" below.
@@ -121,8 +126,10 @@ For each ROI:
    chance overlaps, so confirm in a thin one.
 4. Click the cell, or press the number of a proposed one. A click always tags
    the **selected** ROI, however far away; shift+click selects another ROI.
-5. If unsure, press `V` to see the original stack at this ROI (next section).
-6. If there is no match, press `X` (no matching cell) or `O` (cannot tell).
+5. If the session has extra channels, such as a red label seen both in vivo and
+   ex vivo, press `R` to compare them too: does the cell have it on both sides?
+6. If unsure, press `V` to see the original stack at this ROI (next section).
+7. If there is no match, press `X` (no matching cell) or `O` (cannot tell).
 
 | Key | Action |
 |---|---|
@@ -136,6 +143,7 @@ For each ROI:
 | `T` | projection thickness |
 | `V` | open / close the original stack |
 | `H` | hide / show the masks |
+| `R` | extra channels: over the image, alone, off |
 | `D`, `Esc` | draw a new ROI freehand on the "Draw on" channel, cancel |
 
 Every change is saved at once and reloaded next time. There is no save button.

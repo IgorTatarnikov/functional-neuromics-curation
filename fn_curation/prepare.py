@@ -16,6 +16,7 @@ from .session import VERSION
 from .tiff import OmeTiff
 
 MAP_FIRST, MAP_STEP = -4, 4
+REFERENCE = "in vivo"
 
 
 @dataclass
@@ -153,6 +154,7 @@ def build_session(
     *,
     accepted=None,
     tiles=None,
+    hidden=None,
     nuclei=None,
     marker=None,
     reference_source=None,
@@ -168,7 +170,10 @@ def build_session(
     the ROIs to curate (default: all). px_um: reference pixel size.
     sources: {name: Source}. channels: {name: Channel}.
     tiles: [(title, channel name)] or [(title, (red, green, blue))] in display
-    order (default: every channel); the reference is always first.
+    order (default: every channel that is not hidden); the reference is
+    always first and called "in vivo".
+    hidden: {tile title: channel name}, a second channel in that tile, e.g. a
+    red label. It is off until the curator turns it on.
     nuclei, marker: channel names used to propose candidate cells; without
     them cells are tagged by clicking only.
     reference_source: source holding the in-vivo stack, for the coordinates
@@ -198,6 +203,14 @@ def build_session(
         raise ValueError("no ROIs to curate: the label image is empty")
     if (nuclei is None) != (marker is None):
         raise ValueError("give both nuclei and marker, or neither")
+    hidden = dict(hidden or {})
+    if tiles is None:
+        tiles = [(k, k) for k in channels if k not in hidden.values()]
+    titles = [REFERENCE, *(t[0] for t in tiles)]
+    if unknown := set(hidden) - set(titles):
+        raise ValueError(f"hidden: no tile {sorted(unknown)} in {titles}")
+    if unknown := set(hidden.values()) - set(channels):
+        raise ValueError(f"hidden: no channel {sorted(unknown)}")
     depth = np.arange(-24, 25, 2.0) if depth_um is None else depth_um
     depth = np.asarray(depth, float)
     if len(depth) < 2 or not np.allclose(np.diff(depth), depth[1] - depth[0]):
@@ -244,8 +257,10 @@ def build_session(
         key = "rgb" if rgb else "image"
         return {"name": name, key: image, "source": first.source}
 
-    show = [{"name": "in vivo", "image": None, "source": reference_source}]
-    show += [tile(a, b) for a, b in tiles or [(k, k) for k in channels]]
+    show = [{"name": REFERENCE, "image": None, "source": reference_source}]
+    show += [tile(a, b) for a, b in tiles]
+    for t in show:
+        t["hidden"] = hidden.get(t["name"])
     meta = dict(
         version=VERSION,
         title=title,

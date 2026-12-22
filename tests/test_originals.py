@@ -134,6 +134,62 @@ def test_crops_and_missing_voxel_size(folder, tmp_path):
         build_session(tmp / "c3", channels=bad, **go)
 
 
+def hidden_session(folder, **more):
+    tmp, ex, _ = folder
+    d = tmp / "bundle" / "original"
+    labels = Session.find(tmp / "arrays").labels
+    kw = dict(image=labels + 1.0, slice_index=8, depth_um=[-2.0, 0.0, 2.0])
+    out = session_from_run(
+        tmp / "run",
+        tmp / "hidden",
+        {"gfp": ex[1], "red": ex[0]},
+        labels,
+        invivo={"iv red": d / "iv.ome.tif"},
+        **{"hidden": {"in vivo": "iv red", "gfp": "red"}, **kw, **more},
+    )
+    return Session.find(out), tifffile.imread(d / "iv.ome.tif")
+
+
+def test_hidden_channels_are_registered(folder):
+    s, stack = hidden_session(folder)
+    names = [(t["name"], t["hidden"]) for t in s.tiles]
+    assert names == [("in vivo", "iv red"), ("gfp", "red")]
+    # centre of each 3 x 3 block = the stack's own pixel, on the plane
+    assert np.array_equal(s.image("iv red")[1, 1::3, 1::3], stack[8])
+    assert np.array_equal(s.image("iv red")[2, 1::3, 1::3], stack[7])
+    with pytest.raises(ValueError, match="no tile"):
+        hidden_session(folder, hidden={"nope": "red"}, overwrite=True)
+    with pytest.raises(ValueError, match="no channel"):
+        hidden_session(folder, hidden={"gfp": "nope"}, overwrite=True)
+
+
+@needs_display
+def test_hidden_channels_toggle(folder):
+    from fn_curation.window import Curator
+
+    s, _ = hidden_session(folder, tiles=[("gfp", "gfp"), ("plain", "gfp")])
+    c = Curator(s)
+    assert len(c.v.layers) == 3 * c.per_tile == 15
+    assert [x.visible for x in c.hidden] == [False] * 3
+    c.keys["r"]()
+    assert [x.visible for x in c.hidden] == [True, True, False]
+    w = c.window()
+    want = s.image("red")[w[0] : w[-1] + 1].max(0)
+    shown = c.hidden[1].data
+    assert shown.shape == want.shape
+    # evened out, but the same cells in the same places
+    assert np.corrcoef(shown.ravel(), np.log(want + 1.0).ravel())[0, 1] > 0.8
+    c.v.layers.selection.active = c.hidden[1]
+    assert c.channel.currentIndex() == 1
+    c.keys["r"]()  # alone, except where there is nothing hidden
+    assert [x.visible for x in c.hidden] == [True, True, False]
+    assert [x.visible for x in c.im] == [False, False, True]
+    c.keys["r"]()
+    assert not any(x.visible for x in c.hidden)
+    assert all(x.visible for x in c.im)
+    c.v.close()
+
+
 @needs_display
 def test_window_follows_the_selected_roi(folder):
     from fn_curation.window import Curator

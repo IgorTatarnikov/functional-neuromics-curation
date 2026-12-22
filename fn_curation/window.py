@@ -17,6 +17,7 @@ tiles show a max projection over depth +- half-thickness.
     , / .          depth up / down one plane
     T              cycle projection thickness
     H              hide / show the masks
+    R              hidden channels (e.g. a red label): overlay, alone, off
     V              open / close the original stack at the selected ROI
     D              draw a new ROI freehand on the channel under "Draw on"
     Esc            cancel drawing
@@ -57,7 +58,20 @@ COLOUR = {
     "no_cell": "red",
     "cannot_tell": "orange",
 }
-LAYERS_PER_TILE = 4
+
+
+def even_out(image, k):
+    """image with uneven brightness and contrast removed, for display. The
+    surroundings (about 15 reference pixels, k fine ones each) are measured
+    on a coarse copy, which is much faster."""
+    v = np.log(image.astype(np.float32) + 1)
+
+    def around(a, sigma):
+        big = ndi.zoom(ndi.gaussian_filter(a, sigma), k, order=1)
+        return big[: v.shape[0], : v.shape[1]]
+
+    v -= around(v[::k, ::k], 15)
+    return v / np.sqrt(around(v[::k, ::k] ** 2, 30) + 1e-6)
 
 
 class Curator:
@@ -86,6 +100,10 @@ class Curator:
         self.original: OriginalWindow | None = None
         used = [t.get("image") for t in s.tiles]
         used += [k for t in s.tiles for k in t.get("rgb", [])]
+        self.extras = [t.get("hidden") for t in s.tiles]
+        used += self.extras
+        # napari's grid wants the same number of layers in every tile
+        self.per_tile = 5 if any(self.extras) else 4
         self.images = sorted({k for k in used if k})
         self.v = napari.Viewer(title=s.title)
         self._add_layers()
@@ -102,6 +120,7 @@ class Curator:
         coarse = dict(scale=(self.um,) * 2)
         n = tuple(int(k) for k in self.shape * self.up)
         self.im, self.masks, self.shapes, self.pts = [], [], [], []
+        self.hidden, self.extra_mode = [], 0
         for t in self.s.tiles:
             name = t["name"]
             if "rgb" in t:
@@ -116,6 +135,18 @@ class Curator:
             else:
                 x = self.v.add_image(np.zeros(n, np.uint16), name=name, **fine)
             x.name_overlay.visible = True
+            if any(self.extras):
+                extra = t.get("hidden")
+                self.hidden.append(
+                    self.v.add_image(
+                        np.zeros(n if extra else (1, 1), np.uint16),
+                        name=f"{extra or 'no hidden channel'} | {name}",
+                        colormap="red",
+                        blending="additive",
+                        visible=False,
+                        **fine,
+                    )
+                )
             m = self.v.add_labels(
                 self.s.labels.astype(np.int32),
                 name=f"masks | {name}",
@@ -143,7 +174,7 @@ class Curator:
         rows = 1 if len(self.s.tiles) < 4 else 2
         self.columns = -(-len(self.s.tiles) // rows)
         g = self.v.canvas.grid
-        g.shape, g.stride = (rows, self.columns), LAYERS_PER_TILE
+        g.shape, g.stride = (rows, self.columns), self.per_tile
         g.enabled = True
 
     def window(self):
@@ -171,6 +202,16 @@ class Curator:
             elif t["image"]:
                 x.data = shown[t["image"]]
                 x.contrast_limits = limits[t["image"]]
+        even = {}
+        for k, x in zip(self.extras, self.hidden):
+            if k and self.extra_mode:
+                if k not in even:
+                    even[k] = even_out(shown[k], self.up)
+                x.data = even[k]
+                # over an image: bright parts only
+                q = (50 if self.extra_mode == 1 else 2, 99.8)
+                lo, hi = np.percentile(even[k][::7, ::7], q).tolist()
+                x.contrast_limits = (lo, max(hi, lo + 1e-3))
         a, b = self.s.depths[w[0]], self.s.depths[w[-1]]
         self.info_depth.setText(
             f"depth {self.depth:+.0f} um, projection {a:+.0f} to {b:+.0f} um"
@@ -499,6 +540,17 @@ class Curator:
         for m in self.masks:
             m.visible = not m.visible
 
+    def toggle_hidden(self):
+        """Off -> over the tile's image -> alone -> off."""
+        self.extra_mode = mode = (self.extra_mode + 1) % 3
+        for k, x, image in zip(self.extras, self.hidden, self.im):
+            if k:
+                x.visible = mode > 0
+                x.colormap = "gray" if mode == 2 else "red"
+                x.name_overlay.visible = mode == 2
+                image.visible = mode < 2
+        self.project()
+
     # ---- widgets, keys, mouse ----
     def _add_panel(self):
         w = QWidget()
@@ -537,6 +589,12 @@ class Curator:
         button("Sure / unsure (U)", self.unsure)
         button("Clear (C)", self.clear)
         button("Next to do (G)", self.next_to_do)
+        if self.hidden:
+            names = ", ".join(dict.fromkeys(k for k in self.extras if k))
+            b = button(
+                "Extra channels: overlay / alone / off (R)", self.toggle_hidden
+            )
+            b.setToolTip(names)
 
         t = self.table = QTableWidget(len(self.ids), 3)
         t.setHorizontalHeaderLabels(["ROI", "status", "confidence"])
@@ -589,7 +647,7 @@ class Curator:
     def _follow_layer(self, event):
         """Selecting a layer also chooses the channel to draw on."""
         if event.value in self.v.layers and not self.drawing:
-            k = self.v.layers.index(event.value) // LAYERS_PER_TILE
+            k = self.v.layers.index(event.value) // self.per_tile
             if k < len(self.s.tiles):
                 self.channel.setCurrentIndex(k)
 
@@ -608,6 +666,7 @@ class Curator:
                 (self.halves.index(self.half) + 1) % len(self.halves)
             ),
             "h": self.hide,
+            "r": self.toggle_hidden,
             "v": self.toggle_original,
             "d": self.draw,
             "Escape": lambda: self.draw(False),

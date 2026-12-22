@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .prepare import Channel, Source, build_session
+from .prepare import REFERENCE, Channel, Source, build_session
 
 
 @dataclass
@@ -127,6 +127,7 @@ def session_from_run(
     the run was made on, or its unbinned version with bin=. originals: the
     same for more channels of that stack, OME-TIFFs only, to look at.
     invivo: {name: OME-TIFF path}, the in-vivo stack as acquired, to look at.
+    hidden={"in vivo": name} also puts one of them in the in-vivo tile.
     An Original instead of a path chooses a channel inside the file.
     plane: name of a time-course plane given to register(timecourse=...); or
     give image and slice_index.
@@ -184,6 +185,13 @@ def session_from_run(
 
         sources["invivo"] = Source(to_stack, "", dict(invivo))
         kwargs.setdefault("reference_source", "invivo")
+        name = (kwargs.get("hidden") or {}).get(REFERENCE)
+        if name in invivo:
+            if name in ex:
+                raise ValueError(
+                    f"{name!r} names an in-vivo and an ex channel"
+                )
+            ex[name] = Channel("invivo", invivo[name])
     return build_session(
         out,
         image,

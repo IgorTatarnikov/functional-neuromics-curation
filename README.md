@@ -1,69 +1,224 @@
 # fn-curation
 
-Match in-vivo two-photon ROIs (e.g. suite2p) to ex-vivo cells by eye, after
-registration with
+Decide by eye which ex-vivo cell each in-vivo two-photon ROI is.
+
+You have ROIs from functional imaging (e.g. suite2p) and a confocal stack of
+the same tissue, already registered to each other with
 [functional-neuromics-registration](https://github.com/IgorTatarnikov/functional-neuromics-registration).
+Registration gets you to within a few um; this tool is for the last step,
+matching single cells. It shows the ex-vivo channels in in-vivo space with the
+ROI outlines on top, and you click the matching cell.
 
-The ex-vivo channels are resampled into in-vivo space, flattened onto the
-functional plane. The ROI masks are never resampled. A short max projection
-through depth helps to find cells just out of the plane.
+![The curation window, simulated data](docs/window.png)
 
-## Use
+**Words used here**
 
-```python
-import fn_curation as fc
+- *run*: the output folder of a registration (`run_export.json` and `.npz`).
+- *pose*: the transform a run found, in-vivo um to ex-vivo um.
+- *functional plane*: the in-vivo plane that was imaged over time and that the
+  ROIs come from.
+- *session*: a folder with everything the window needs. It is made once from
+  the run, the images and the ROIs, and works without them afterwards.
 
-fc.session_from_run(
-    "path/to/run",  # folder with run_export.json / .npz
-    "path/to/session",  # new folder
-    {"GCaMP": gcamp, "DAPI": dapi},  # the ex-vivo stack of the run
-    labels,  # integer ROI image, 0 = background
-    plane="plane0",  # a register(timecourse=...) plane,
-    # or image=..., slice_index=...
-    nuclei="DAPI",
-    marker="GCaMP",  # optional: propose candidate cells
-)
+## Install
+
+You need [uv](https://docs.astral.sh/uv/) and a computer with a display. uv
+fetches Python (3.12 or newer) and the other packages.
+
+From a copy of this repository:
+
+```bash
+cd fn-curation
+uv sync
 ```
+
+Try it on simulated data:
+
+```bash
+uv run python examples/synthetic.py
+```
+
+## Curate a session someone gave you
+
+A session folder holds `session.json` and `data.npz`. Nothing else is needed.
+From this repository:
 
 ```bash
 uv run fn-curation path/to/session
 ```
 
-The keys are listed at the top of `fn_curation/window.py`. Decisions go to
-`tags.csv` and hand-drawn ROIs to `drawn_rois.json` in the session folder,
-with coordinates in the ex-vivo file. Both are reloaded next time.
+Or, with only the wheel (`fn_curation-....whl`):
 
-Several ex-vivo stacks, or a non-linear transform: use `build_session` with
-your own `Source(to_raw)` functions.
+```bash
+uvx --from path/to/fn_curation-....whl fn-curation path/to/session
+```
+
+## Make a session
+
+```python
+import tifffile  # or any other reader; not installed with fn-curation
+import fn_curation as fc
+
+plane = fc.labels_from_suite2p("suite2p/plane0")
+
+fc.session_from_run(
+    "path/to/run",
+    "path/to/session",  # a new folder
+    # the ex-vivo stack the run was made on: one (z, row, col) array each
+    {
+        "GCaMP": tifffile.imread("gcamp.tif"),
+        "DAPI": tifffile.imread("dapi.tif"),
+    },
+    plane.labels,
+    accepted=plane.accepted,  # curate only the ROIs suite2p calls cells
+    image=plane.image,
+    slice_index=14,  # the functional plane's slice in the in-vivo stack
+    nuclei="DAPI",
+    marker="GCaMP",
+)
+```
+
+- `labels_from_suite2p` numbers the ROIs from 1: label = suite2p ROI + 1. It
+  reads pickle files, so only use it on folders you trust.
+- Without suite2p, `labels` is any integer image, 0 = background.
+- If the run was made with `register(timecourse=...)`, `plane="name"` replaces
+  `image` and `slice_index`.
+- `nuclei` and `marker` are optional. With them the tool proposes cells: nuclei
+  with marker around them.
+- `tiles` sets which channels are shown, in which order, and overlays.
+- If the run used a binned stack, pass the full one and `bin=`.
+
+Look at the result before curating: see "Check the orientation" below.
+
+## Curate
+
+The first tile is the in-vivo mean image. The others are ex-vivo channels, as
+a max projection over a few um around the functional plane. All tiles move
+together.
+
+| Colour | Meaning |
+|---|---|
+| white outline | the selected ROI |
+| yellow outline | no decision yet |
+| green / red / orange outline | matched / no matching cell / cannot tell |
+| cyan circle, numbered | proposed cells for the selected ROI |
+| green / orange circle | tagged cell, sure / unsure |
+| pink outline | ROI you drew |
+
+For each ROI:
+
+1. Press `G` to go to the next ROI without a decision.
+2. Compare the pattern of neighbouring cells, not only the one under the mask.
+   Nearby ROIs should be shifted by about the same amount.
+3. If nothing is there, the cell may be just out of the plane: `T` makes the
+   projection thicker, `,` and `.` move it. Thick projections also produce
+   chance overlaps, so confirm in a thin one.
+4. Click the cell, or press the number of a proposed one. A click always tags
+   the **selected** ROI, however far away; shift+click selects another ROI.
+5. If there is no match, press `X` (no matching cell) or `O` (cannot tell).
+
+| Key | Action |
+|---|---|
+| click | tag this cell for the selected ROI |
+| shift+click | select the ROI under the cursor |
+| `1`-`5` | tag a proposed cell |
+| `G`, `N`, `B` | next to do, next, previous ROI |
+| `X`, `O` | no matching cell, cannot tell / out of view |
+| `U`, `C` | toggle sure / unsure, clear the decision |
+| `,` `.` | projection up / down |
+| `T` | projection thickness |
+| `H` | hide / show the masks |
+| `D`, `Esc` | draw a new ROI freehand on the "Draw on" channel, cancel |
+
+Every change is saved at once and reloaded next time. There is no save button.
+
+## Results
+
+Both files are written to the session folder, or to `--out FOLDER`.
+
+`tags.csv`, one row per decided ROI:
+
+| Column | Meaning |
+|---|---|
+| `roi_label` | value in the label image |
+| `status` | `matched`, `no_cell` or `cannot_tell` |
+| `confidence` | `sure` or `unsure`, for matches |
+| `cell_id` | number of the proposed cell; empty if you clicked elsewhere |
+| `depth_um` | cell's depth from the functional plane, + = deeper |
+| `plane_row`, `plane_col` | cell in the in-vivo plane image, pixels |
+| `lateral_offset_um` | distance from the ROI centre |
+| `ex_source` | which ex-vivo stack the next columns refer to |
+| `ex_z`, `ex_row`, `ex_col` | cell in that stack, 0-based voxels |
+
+`drawn_rois.json` has the outline of each drawn ROI, in plane pixels and in the
+voxels of the stack it was drawn on.
 
 ## What the inputs must satisfy
 
 Checked, with an error if not:
 
 - The run was saved with `save_run`, with its grids and prior.
-- The best pose passed verification; otherwise choose one with `verdict=` or
-  pass a refined one as `affine=` (in-vivo um to ex-vivo um, z, y, x).
-- Each channel is on the run's ex-vivo grid, or is its unbinned version and
-  `bin=` gives the binning.
-- The plane image has the in-vivo stack's pixels (square), and the labels
-  have the plane image's pixels.
+- The best pose passed verification. Otherwise choose one with `verdict=`, or
+  pass a refined one as `affine=` (4x4, in-vivo um to ex-vivo um; z, y, x).
+- Each channel is on the run's ex-vivo grid, allowing for `bin=`.
+- The plane image has the in-vivo stack's pixels (square), and the labels have
+  the plane image's pixels.
 - The functional plane falls inside the ex-vivo data.
-- A folder holding tags is never rebuilt, so tags cannot mix with a new pose.
+- A folder that holds tags is never rebuilt, so tags cannot mix with another
+  pose.
 
 Not detectable, so check them yourself:
 
-- `transpose=True` if the plane image has rows and columns swapped relative
-  to the stack. A square image gives no error when this is wrong. Other
-  flips and rotations must be undone first.
-- `slice_index` counts slices as acquired, before any pia-side flip.
-  `tilt=` if the plane is not parallel to the stack.
-- Channels of the right shape but from another stack, or cropped elsewhere.
-- Coordinates refer to the array passed in: add the origin of any crop.
-- The pose is accurate to a few um. If not, refine it first.
+- **Orientation**: pass `transpose=True` if the plane image has rows and
+  columns swapped relative to the stack. Undo other flips and rotations first.
+- **Slice**: `slice_index` counts slices as acquired. Use `tilt=` if the plane
+  is not parallel to the stack.
+- **File**: another stack or crop of the same shape is accepted. Coordinates
+  refer to the array you pass in, so add the origin of any crop.
+- **Accuracy**: refine the pose first if it is off by more than a few um.
+
+### Check the orientation
+
+A wrong `transpose` gives no error on a square image. In the window:
+
+1. In the in-vivo tile, the outlines must sit on cells. If not, the labels do
+   not belong to that image.
+2. In the ex-vivo tiles, the pattern of cells should follow the outlines over
+   the whole field, at least better than chance. If it does not anywhere, try
+   the other `transpose` in a new folder, then the slice and the pose.
+
+## Several ex-vivo stacks, or a non-linear transform
+
+`build_session` takes any function that maps (depth um, row, col) in the plane
+to (z, row, col) voxels in a file, one per stack:
+
+```python
+first = fc.plane_to_exvivo(fc.load_pose("path/to/run"), slice_index=14)
+
+
+def second(points):
+    return my_transform(first(points))  # first stack -> second stack
+
+
+fc.build_session(
+    "path/to/session",
+    plane.image,
+    plane.labels,
+    1.35,  # um per pixel of the plane image
+    {"first": fc.Source(first), "second": fc.Source(second)},
+    {
+        "GCaMP": fc.Channel("first", gcamp),
+        # a crop: its first voxel is (0, 500, 800) in the full file
+        "HCR": fc.Channel("second", hcr, origin=(0, 500, 800)),
+    },
+    accepted=plane.accepted,
+)
+```
 
 ## Develop
 
 ```bash
-uv sync
 uv run pytest        # the window test needs a display
+uv run ruff check
+uv run mypy fn_curation
 ```

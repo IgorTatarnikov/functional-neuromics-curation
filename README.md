@@ -92,10 +92,8 @@ fc.session_from_run(
 - `nuclei` and `marker` are optional. With them the tool proposes cells: nuclei
   with marker around them.
 - `tiles` sets which channels are shown, in which order, and overlays.
-- `extra=[("red in vivo", "red"), ...]` adds tiles that stay off until the
-  curator presses `R`: (title, name of a channel or of one of `invivo`). Uneven
-  brightness is removed from them for display, so compare patterns, not
-  absolute intensities.
+  Channels of `invivo` can be tiles too.
+- `hidden=["title", ...]` lists tiles that are off when the window opens.
 - If the run used a binned stack, pass the full one and `bin=`.
 
 Look at the result before curating: see "Check the orientation" below.
@@ -104,7 +102,8 @@ Look at the result before curating: see "Check the orientation" below.
 
 The first tile is the in-vivo mean image. The others are ex-vivo channels, as
 a max projection over a few um around the functional plane. All tiles move
-together.
+together. Tick or untick any of them in the "channels" list; the others make use
+of the space.
 
 | Colour | Meaning |
 |---|---|
@@ -125,8 +124,8 @@ For each ROI:
    chance overlaps, so confirm in a thin one.
 4. Click the cell, or press the number of a proposed one. A click always tags
    the **selected** ROI, however far away; shift+click selects another ROI.
-5. If the session has extra tiles, such as a red label seen both in vivo and ex
-   vivo, press `R` to compare them too: does the cell have it on both sides?
+5. If the session has a second label, such as a red one seen both in vivo and ex
+   vivo, compare that too: does the cell have it on both sides?
 6. If unsure, press `V` to see the original stack at this ROI (next section).
 7. If there is no match, press `X` (no matching cell) or `O` (cannot tell).
 
@@ -142,7 +141,6 @@ For each ROI:
 | `T` | projection thickness |
 | `V` | open / close the original stack |
 | `H` | hide / show the masks |
-| `R` | show / hide the extra tiles |
 | `D`, `Esc` | draw a new ROI freehand on the "Draw on" channel, cancel |
 
 Every change is saved at once and reloaded next time. There is no save button.

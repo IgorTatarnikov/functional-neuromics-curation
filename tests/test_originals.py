@@ -135,74 +135,109 @@ def test_crops_and_missing_voxel_size(folder, tmp_path):
         build_session(tmp / "c3", channels=bad, **go)
 
 
-def extra_session(folder, **more):
+def red_session(folder, **more):
     tmp, ex, _ = folder
     d = tmp / "bundle" / "original"
     labels = Session.find(tmp / "arrays").labels
-    extra = [("red in vivo", "iv red"), ("red ex vivo", "red")]
+    tiles = [("gfp", "gfp"), ("red in vivo", "iv red"), ("red", "red")]
     kw = dict(image=labels + 1.0, slice_index=8, depth_um=[-2.0, 0.0, 2.0])
     out = session_from_run(
         tmp / "run",
-        tmp / "extra",
+        tmp / "red",
         {"gfp": ex[1], "red": ex[0]},
         labels,
         invivo={"iv red": d / "iv.ome.tif"},
-        **{"extra": extra, **kw, **more},
+        **{"tiles": tiles, "hidden": ["red in vivo"], **kw, **more},
     )
     return Session.find(out), tifffile.imread(d / "iv.ome.tif")
 
 
-def test_extra_tiles_are_registered(folder):
-    s, stack = extra_session(folder)
-    names = [(t["name"], t.get("extra", False)) for t in s.tiles]
-    assert names == [
-        ("in vivo", False),
-        ("gfp", False),
-        ("red in vivo", True),
-        ("red ex vivo", True),
+def test_invivo_channels_can_be_tiles(folder):
+    s, stack = red_session(folder)
+    shown = [(t["name"], t["shown"]) for t in s.tiles]
+    assert shown == [
+        ("in vivo", True),
+        ("gfp", True),
+        ("red in vivo", False),
+        ("red", True),
     ]
     # centre of each 3 x 3 block = the stack's own pixel, on the plane
     assert np.array_equal(s.image("iv red")[1, 1::3, 1::3], stack[8])
     assert np.array_equal(s.image("iv red")[2, 1::3, 1::3], stack[7])
-    with pytest.raises(ValueError, match="no channel"):
-        extra_session(folder, extra=[("a", "nope")], overwrite=True)
+    with pytest.raises(ValueError, match="no tile"):
+        red_session(folder, hidden=["nope"], overwrite=True)
 
 
 @needs_display
-def test_extra_tiles_open_and_close(folder):
+def test_any_tile_can_be_hidden(folder):
+    from qtpy.QtCore import Qt
+    from qtpy.QtWidgets import QApplication
+
     from fn_curation.window import Curator
 
-    s, _ = extra_session(folder)
+    s, _ = red_session(folder)
     c = Curator(s)
+    c.v.window.resize(1300, 800)
+    c.v.window._qt_window.show()
 
-    def layers(k):
-        return (c.im[k], c.masks[k], c.shapes[k], c.pts[k])
+    def state():
+        """tiles seen on screen, in grid order"""
+        c_ = [k for k in range(4) if all(x.visible for x in c._layers(k))]
+        none = [k for k in range(4) if any(x.visible for x in c._layers(k))]
+        assert c_ == none == c.shown_tiles()
+        order = [x for k in c_ for x in c._layers(k)]
+        assert list(c.v.layers)[: len(order)] == order
+        ticks = [c.ticks.item(k).checkState() for k in range(4)]
+        checked = Qt.CheckState.Checked
+        assert [k for k in range(4) if ticks[k] == checked] == c_
+        return c_, c.v.canvas.grid.shape
 
-    def shown():
-        return [all(x.visible for x in layers(k)) for k in range(4)]
+    def tick(k, on):
+        states = Qt.CheckState.Unchecked, Qt.CheckState.Checked
+        c.ticks.item(k).setCheckState(states[on])
 
-    assert shown() == [True, True, False, False]
-    assert c.v.canvas.grid.shape == (1, 2)
-    c.keys["r"]()
-    assert shown() == [True] * 4 and c.v.canvas.grid.shape == (2, 2)
+    assert state() == ([0, 1, 3], (1, 3))
+    tick(2, True)
+    assert state() == ([0, 1, 2, 3], (2, 2))
+    tick(0, False)
+    tick(1, False)
+    assert state() == ([2, 3], (1, 2))
     w = c.window()
     want = s.image("red")[w[0] : w[-1] + 1].max(0)
-    # evened out, but the same cells in the same places
-    a, b = c.im[3].data.ravel(), np.log(want + 1.0).ravel()
-    assert np.corrcoef(a, b)[0, 1] > 0.8
-    c.keys["h"]()
-    assert not any(m.visible for m in c.masks)
-    c.keys["r"]()
-    c.keys["h"]()
-    assert shown() == [True, True, False, False]
-    # choosing an extra tile to draw on opens it
-    c.channel.setCurrentIndex(2)
-    assert shown() == [True] * 4
-    drag(c, 2)
-    assert not c.drawn
+    assert np.array_equal(c.im[3].data, want)
+    # drawing follows the tiles' new places
+    c.v.layers.selection.active = c.im[3]
+    assert c.channel.currentIndex() == 3
     c.keys["d"]()
-    drag(c, 2)
-    assert c.drawn[0]["channel"] == "red in vivo"
+    for _ in range(20):
+        QApplication.processEvents()
+    seen, stroke = [], c._draw_stroke
+
+    def spy(event):
+        seen.append(tuple(event.viewbox))
+        yield from stroke(event)
+
+    c._draw_stroke = spy
+    drag(c, 0)
+    assert not c.drawn and c.drawing
+    drag(c, 1)
+    assert c.drawn[0]["channel"] == "red"
+    assert seen == [(0, 0), (0, 1)]
+    tick(2, False)
+    tick(3, False)  # the last one stays
+    assert state() == ([3], (1, 1))
+    # a hidden tile chosen for drawing is shown; its image is up to date
+    c.keys["."]()
+    c.channel.setCurrentIndex(1)
+    assert state() == ([1, 3], (1, 2))
+    w = c.window()
+    want = s.image("gfp")[w[0] : w[-1] + 1].max(0)
+    assert np.array_equal(c.im[1].data, want)
+    c.keys["h"]()
+    tick(0, True)
+    assert [m.visible for m in c.masks] == [False] * 4
+    c.keys["h"]()
+    assert state() == ([0, 1, 3], (1, 3))
     c.v.close()
 
 

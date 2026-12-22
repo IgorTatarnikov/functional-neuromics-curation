@@ -17,7 +17,6 @@ tiles show a max projection over depth +- half-thickness.
     , / .          depth up / down one plane
     T              cycle projection thickness
     H              hide / show the masks
-    R              show / hide the extra tiles (e.g. a red label)
     V              open / close the original stack at the selected ROI
     D              draw a new ROI freehand on the channel under "Draw on"
     Esc            cancel drawing
@@ -93,17 +92,14 @@ class Curator:
         self.depth, self.half = 0.0, self.halves[3]
         self.sel, self.near = self.ids[0], []
         self.drawing, self.stroke = False, []
-        self.extra = [bool(t.get("extra")) for t in s.tiles]
-        self.extra_on, self.masks_on = False, True
+        self.shown = [t.get("shown", True) for t in s.tiles]
+        self.masks_on = True
         self.stacks = {
             k: files
             for k in s.originals
             if (files := s.original_files(k, originals))
         }
         self.original: OriginalWindow | None = None
-        used = [t.get("image") for t in s.tiles]
-        used += [k for t in s.tiles for k in t.get("rgb", [])]
-        self.images = sorted({k for k in used if k})
         self.v = napari.Viewer(title=s.title)
         self._add_layers()
         self._add_panel()
@@ -159,35 +155,77 @@ class Curator:
             self.pts.append(p)
         self._arrange()
 
+    def shown_tiles(self):
+        return [k for k, on in enumerate(self.shown) if on]
+
     def _arrange(self):
-        """Lay out the tiles. Extra tiles come last: while they are off they
-        take no space."""
-        n = len(self.extra) if self.extra_on else self.extra.count(False)
-        rows = 1 if n < 4 else 2
-        self.columns = -(-n // rows)
-        g = self.v.canvas.grid
+        """Lay out the shown tiles without gaps. napari fills its grid in
+        layer order, so the layers of hidden tiles go to the end."""
+        on = self.shown_tiles()
+        off = [k for k in range(len(self.shown)) if k not in on]
+        layers, g = self.v.layers, self.v.canvas.grid
+        g.enabled = False  # one new layout, not one per changed layer
+        for to, x in enumerate(x for k in on + off for x in self._layers(k)):
+            at = layers.index(x)
+            if at != to:
+                layers.move(at, to)
+        for k, show in enumerate(self.shown):
+            for x in self._layers(k):
+                visible = show and (self.masks_on or x is not self.masks[k])
+                if x.visible != visible:
+                    x.visible = visible
+        rows = 1 if len(on) < 4 else 2
+        self.columns = -(-len(on) // rows)
         g.shape, g.stride = (rows, self.columns), LAYERS_PER_TILE
         g.enabled = True
-        for k, extra in enumerate(self.extra):
-            on = self.extra_on or not extra
-            for x in (self.im[k], self.shapes[k], self.pts[k]):
-                x.visible = on
-            self.masks[k].visible = on and self.masks_on
+
+    def _layers(self, k):
+        return self.im[k], self.masks[k], self.shapes[k], self.pts[k]
+
+    def show_tile(self, k, on):
+        """Show or hide tile k; the last one shown stays."""
+        if on != self.shown[k] and (on or sum(self.shown) > 1):
+            if self.drawing and not on and k == self.channel.currentIndex():
+                self.draw(False)
+            self.shown[k] = on
+            self._arrange()
+            if on:
+                self.project([k])
+        self._refresh_ticks()
+
+    def _refresh_ticks(self):
+        self.ticks.blockSignals(True)
+        for k, on in enumerate(self.shown):
+            self.ticks.item(k).setCheckState(
+                Qt.CheckState.Checked if on else Qt.CheckState.Unchecked
+            )
+        self.ticks.blockSignals(False)
+
+    def _ticked(self, item):
+        on = item.checkState() == Qt.CheckState.Checked
+        self.show_tile(self.ticks.row(item), on)
 
     def window(self):
         near = np.abs(self.s.depths - self.depth) <= self.half + 0.01
         return np.flatnonzero(near)
 
-    def project(self):
-        """Max projection of every channel over the current window. Contrast
-        follows the projection: a thicker one has a brighter background."""
+    @staticmethod
+    def _channels(tile):
+        return [k for k in (tile.get("image"), *tile.get("rgb", [])) if k]
+
+    def project(self, tiles=None):
+        """Max projection of the shown tiles (or only the given ones)
+        over the current window. Contrast follows the projection: a thicker one
+        has a brighter background."""
         w = self.window()
+        todo = [k for k in self.shown_tiles() if tiles is None or k in tiles]
+        used = {c for k in todo for c in self._channels(self.s.tiles[k])}
         shown, limits = {}, {}
-        for k in self.images:
+        for k in used:
             a = self.s.image(k)[w[0] : w[-1] + 1].max(0)
             lo, hi = np.percentile(a[::7, ::7], (2, 99.8))
             shown[k], limits[k] = a, (float(lo), float(max(hi, lo + 1)))
-        for t, x in zip(self.s.tiles, self.im):
+        for t, x in ((self.s.tiles[k], self.im[k]) for k in todo):
             if "rgb" in t:
                 rgb = np.zeros(x.data.shape, np.uint8)
                 for c, k in enumerate(t["rgb"]):
@@ -196,12 +234,12 @@ class Curator:
                         v = np.clip((shown[k] - lo) / (hi - lo), 0, 1)
                         rgb[..., c] = v * 255
                 x.data = rgb
-            elif t.get("extra"):
-                if self.extra_on:
-                    a = even_out(shown[t["image"]], self.up)
-                    lo, hi = np.percentile(a[::7, ::7], (2, 99.8)).tolist()
-                    x.data = a
-                    x.contrast_limits = (lo, max(hi, lo + 1e-3))
+            elif t["image"] and t["source"] == self.s.tiles[0]["source"]:
+                # uneven in vivo; the mean image is treated the same way
+                a = even_out(shown[t["image"]], self.up)
+                lo, hi = np.percentile(a[::7, ::7], (2, 99.8)).tolist()
+                x.data = a
+                x.contrast_limits = (lo, max(hi, lo + 1e-3))
             elif t["image"]:
                 x.data = shown[t["image"]]
                 x.contrast_limits = limits[t["image"]]
@@ -531,18 +569,12 @@ class Curator:
 
     def hide(self):
         self.masks_on = not self.masks_on
-        self._arrange()
-
-    def toggle_extra(self):
-        if any(self.extra):
-            self.extra_on = not self.extra_on
-            self._arrange()
-            self.project()
+        for k in self.shown_tiles():
+            self.masks[k].visible = self.masks_on
 
     def _channel_chosen(self):
         self.draw(False)
-        if self.extra[self.channel.currentIndex()] and not self.extra_on:
-            self.toggle_extra()
+        self.show_tile(self.channel.currentIndex(), True)
 
     # ---- widgets, keys, mouse ----
     def _add_panel(self):
@@ -582,10 +614,6 @@ class Curator:
         button("Sure / unsure (U)", self.unsure)
         button("Clear (C)", self.clear)
         button("Next to do (G)", self.next_to_do)
-        names = [t["name"] for t in self.s.tiles if t.get("extra")]
-        if names:
-            b = button("Show / hide extra tiles (R)", self.toggle_extra)
-            b.setToolTip(", ".join(names))
 
         t = self.table = QTableWidget(len(self.ids), 3)
         t.setHorizontalHeaderLabels(["ROI", "status", "confidence"])
@@ -626,6 +654,17 @@ class Curator:
         self.list.currentRowChanged.connect(self.show_drawn)
         box.addWidget(self.list)
         button("Delete the selected drawn ROI", self.delete_drawn)
+        self.ticks = QListWidget()
+        for t in self.s.tiles:
+            self.ticks.addItem(t["name"])
+        self._refresh_ticks()
+        self.ticks.setFixedHeight(
+            self.ticks.sizeHintForRow(0) * min(len(self.shown), 12) + 8
+        )
+        self.ticks.itemChanged.connect(self._ticked)
+        self.v.window.add_dock_widget(
+            self.ticks, name="channels", area="right"
+        )
         self.v.window.add_dock_widget(w, name="curation", area="right")
         self.v.layers.selection.events.active.connect(self._follow_layer)
 
@@ -639,9 +678,8 @@ class Curator:
 
     def _follow_layer(self, event):
         """Selecting a layer also chooses the channel to draw on."""
-        if event.value in self.v.layers and not self.drawing:
-            k = self.v.layers.index(event.value) // LAYERS_PER_TILE
-            if k < len(self.s.tiles):
+        for k, on in enumerate(self.shown):
+            if on and not self.drawing and event.value in self._layers(k):
                 self.channel.setCurrentIndex(k)
 
     def _bind(self):
@@ -659,7 +697,6 @@ class Curator:
                 (self.halves.index(self.half) + 1) % len(self.halves)
             ),
             "h": self.hide,
-            "r": self.toggle_extra,
             "v": self.toggle_original,
             "d": self.draw,
             "Escape": lambda: self.draw(False),
@@ -702,7 +739,8 @@ class Curator:
     def _draw_stroke(self, event):
         r, c = event.viewbox
         k = self.channel.currentIndex()
-        if r * self.columns + c != k:
+        on, at = self.shown_tiles(), r * self.columns + c
+        if at >= len(on) or on[at] != k:
             self.v.status = (
                 f"draw in the tile '{self.s.tiles[k]['name']}', or choose "
                 "another channel"

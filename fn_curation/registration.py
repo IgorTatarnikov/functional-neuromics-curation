@@ -127,7 +127,7 @@ def session_from_run(
     the run was made on, or its unbinned version with bin=. originals: the
     same for more channels of that stack, OME-TIFFs only, to look at.
     invivo: {name: OME-TIFF path}, the in-vivo stack as acquired, to look at.
-    extra=[(title, name)] also shows one of them as an extra tile.
+    Those named in tiles= are shown there too.
     An Original instead of a path chooses a channel inside the file.
     plane: name of a time-course plane given to register(timecourse=...); or
     give image and slice_index.
@@ -185,8 +185,8 @@ def session_from_run(
 
         sources["invivo"] = Source(to_stack, "", dict(invivo))
         kwargs.setdefault("reference_source", "invivo")
-        for _, name in kwargs.get("extra") or []:
-            if name in invivo:
+        for _, name in kwargs.get("tiles") or []:
+            if isinstance(name, str) and name in invivo:
                 if name in ex:
                     raise ValueError(f"{name!r} is in channels and invivo")
                 ex[name] = Channel("invivo", invivo[name])

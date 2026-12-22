@@ -51,6 +51,7 @@ def drag(c, tile, radius=30):
     left = Qt.MouseButton.LeftButton
     QTest.mousePress(n, left, pos=p[0])
     for q in p[1:]:
+        QTest.qWait(15)  # vispy drops moves less than 10 ms apart
         QTest.mouseMove(n, q)
         QApplication.processEvents()
     QTest.mouseRelease(n, left, pos=p[-1])

@@ -23,15 +23,17 @@ ROI outlines on top, and you click the matching cell.
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/) and a computer with a display. uv
-fetches Python (3.12 or newer) and the other packages.
-
-From a copy of this repository:
+You need [git](https://git-scm.com), [uv](https://docs.astral.sh/uv/) and a
+computer with a display.
 
 ```bash
-cd fn-curation
-uv sync
+git clone https://github.com/IgorTatarnikov/functional-neuromics-curation.git
+cd functional-neuromics-curation
 ```
+
+There is no separate install step: the first `uv run` fetches Python (3.12 or
+newer) and the other packages, which needs internet and takes a while. Run all
+commands below from this folder. To update later, run `git pull`.
 
 Try it on simulated data:
 
@@ -46,17 +48,12 @@ curate. To look at the original stacks too, you need their OME-TIFFs: keep the
 folders placed as you got them, or say where the files are with
 `--originals path/to/folder`. Some of the channels are enough.
 
-From this repository:
-
 ```bash
 uv run fn-curation path/to/session
 ```
 
-Or, with only the wheel (`fn_curation-....whl`):
-
-```bash
-uvx --from path/to/fn_curation-....whl fn-curation path/to/session
-```
+The path can also be the folder that contains the session, if the session is
+called `curation`.
 
 ## Make a session
 

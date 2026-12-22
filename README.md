@@ -268,7 +268,11 @@ fc.build_session(
 ## Develop
 
 ```bash
-uv run pytest        # the window test needs a display
+uv run pytest        # add --show-windows to watch the window tests
 uv run ruff check
 uv run mypy fn_curation
 ```
+
+The window tests run hidden. They cover clicks, keys, drawing and what is shown
+where, but nothing is painted, so look at the window after changing how it is
+drawn. On Linux they still need a display to connect to and are skipped without.

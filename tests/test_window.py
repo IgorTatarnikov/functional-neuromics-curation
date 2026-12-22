@@ -1,4 +1,4 @@
-"""Drives the window with real mouse events; needs a display with OpenGL."""
+"""Drives the window with simulated mouse events."""
 
 import os
 import sys
